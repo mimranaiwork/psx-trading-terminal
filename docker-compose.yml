@@ -1,0 +1,99 @@
+version: '3.9'
+
+services:
+
+  # ─── SQL Server ────────────────────────────────────────────────
+  sql-server:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: psx-sql
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "PSX_Trading@2024!"
+      MSSQL_PID: "Express"
+    ports:
+      - "1433:1433"
+    volumes:
+      - sql-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P 'PSX_Trading@2024!' -Q 'SELECT 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ─── Redis Cache ───────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: psx-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 5
+
+  # ─── .NET Backend API ──────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: psx-backend
+    ports:
+      - "5000:5000"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5000
+      ConnectionStrings__DefaultConnection: "Server=sql-server,1433;Database=PSXTradingDB;User=sa;Password=PSX_Trading@2024!;TrustServerCertificate=True;"
+      Jwt__Key: "PSX_SUPER_SECRET_KEY_2024_HEDGE_FUND_TERMINAL_CHANGE_IN_PROD"
+      Jwt__Issuer: PSXTerminal
+      Jwt__Audience: PSXTraders
+      AIService__BaseUrl: http://ai-service:8000
+      Redis__ConnectionString: redis:6379
+    depends_on:
+      sql-server:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ─── Python AI Service ─────────────────────────────────────────
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    container_name: psx-ai
+    ports:
+      - "8000:8000"
+    environment:
+      ENV: production
+      PORT: "8000"
+      REDIS_URL: redis://redis:6379
+      API_BASE_URL: http://backend:5000
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ─── React Web App ─────────────────────────────────────────────
+  web-app:
+    build:
+      context: ./web-app
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: http://localhost:5000
+        VITE_SIGNALR_URL: ws://localhost:5000/hubs/trading
+    container_name: psx-web
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  sql-data:
+  redis-data:
+
+networks:
+  default:
+    name: psx-network
